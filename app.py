@@ -210,9 +210,11 @@ def init_db() -> None:
             con.execute("ALTER TABLE receivers ADD COLUMN vrs_counter_initialized INTEGER NOT NULL DEFAULT 0")
 
 
-def request_json(url: str, cfg: dict[str, Any], payload: dict[str, Any] | None = None) -> Any:
+def open_vrs_url(
+    url: str, cfg: dict[str, Any], accept: str, payload: dict[str, Any] | None = None
+):
     data = None
-    headers = {"Accept": "application/json", "User-Agent": "VRS-Monitor/1.0"}
+    headers = {"Accept": accept, "User-Agent": "VRS-Monitor/1.0"}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -220,13 +222,28 @@ def request_json(url: str, cfg: dict[str, Any], payload: dict[str, Any] | None =
         token = base64.b64encode(f'{cfg["vrs_username"]}:{cfg.get("vrs_password", "")}'.encode()).decode()
         headers["Authorization"] = f"Basic {token}"
     request = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(request, timeout=10) as response:
+    return urllib.request.urlopen(request, timeout=10)
+
+
+def request_json(url: str, cfg: dict[str, Any], payload: dict[str, Any] | None = None) -> Any:
+    with open_vrs_url(url, cfg, "application/json", payload) as response:
         return json.loads(response.read().decode("utf-8-sig"))
 
 
 def fetch_vrs_feed_statuses(cfg: dict[str, Any]) -> dict[int, dict[str, Any]]:
     """Return the live feed counters shown on the VRS main status screen."""
-    data = request_json(f'{cfg["vrs_url"]}/WebAdmin/Index/GetState', cfg)
+    webadmin_url = f'{cfg["vrs_url"]}/WebAdmin'
+    state_url = f"{webadmin_url}/Index/GetState"
+    try:
+        data = request_json(state_url, cfg)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        exc.close()
+        with open_vrs_url(f"{webadmin_url}/Index.html", cfg, "text/html") as response:
+            response.read()
+        data = request_json(state_url, cfg)
+        logging.info("Опрос VRS WebAdmin восстановлен после открытия страницы")
     root = data.get("Response", data) if isinstance(data, dict) else {}
     feeds = root.get("Feeds") or root.get("feeds") or []
     result: dict[int, dict[str, Any]] = {}

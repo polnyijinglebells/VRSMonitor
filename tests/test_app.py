@@ -1,8 +1,10 @@
 import tempfile
 import unittest
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import app
 
@@ -121,6 +123,21 @@ class MonitorTests(unittest.TestCase):
             "id": 64, "name": "64", "connection": 2,
             "connection_status": "Установлено", "messages": 1_023_291,
         })
+
+    def test_webadmin_retries_state_after_opening_page_on_404(self):
+        cfg = dict(app.DEFAULT_CONFIG, vrs_username="admin", vrs_password="example")
+        page_url = f'{cfg["vrs_url"]}/WebAdmin/Index.html'
+        state_url = f'{cfg["vrs_url"]}/WebAdmin/Index/GetState'
+        missing_state = HTTPError(state_url, 404, "Not Found", {}, BytesIO())
+        state = b'{"Response":{"Feeds":[{"Id":64,"Name":"64","Msgs":42}]}}'
+        with patch.object(app.urllib.request, "urlopen", side_effect=[
+            missing_state, BytesIO(b"<html></html>"), BytesIO(state),
+        ]) as urlopen:
+            self.assertEqual(app.fetch_vrs_feed_statuses(cfg)[64]["messages"], 42)
+
+        requests = [invocation.args[0] for invocation in urlopen.call_args_list]
+        self.assertEqual([request.full_url for request in requests], [state_url, page_url, state_url])
+        self.assertTrue(all(request.get_header("Authorization") for request in requests))
 
     def test_webadmin_status_and_total_messages_drive_receiver(self):
         cfg = dict(app.DEFAULT_CONFIG)
